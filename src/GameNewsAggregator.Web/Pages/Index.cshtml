@@ -1,0 +1,272 @@
+@page
+@model GameNewsAggregator.Web.Pages.IndexModel
+@{
+    Layout = null;
+}
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@Model.GameName — дайджест</title>
+    <link rel="stylesheet" href="/css/site.css?v=6" />
+    <script src="/js/sources.js"></script>
+</head>
+<body>
+    <header class="header">
+        <h1>@Model.GameName — дайджест</h1>
+        <div class="header-actions">
+            <button id="btnAll" class="btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h18v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7z"/><path d="M3 7l2-4h14l2 4"/><path d="M10 12h4"/></svg>
+                Архив
+            </button>
+            <button id="btnForce" class="btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>
+                Обновить принудительно
+            </button>
+        </div>
+    </header>
+
+    <section class="filters">
+        <div class="filter-group">
+            <div class="filter-label">Источники</div>
+            <div class="filter-controls" id="sourceChips"></div>
+        </div>
+        <div class="filter-group">
+            <label class="filter-label" for="publishedFrom">Опубликовано с</label>
+            <div class="date-wrap">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#64748b" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                <input type="date" id="publishedFrom" />
+            </div>
+        </div>
+        <div class="filter-group">
+            <label class="filter-label" for="publishedTo">по</label>
+            <div class="date-wrap">
+                <input type="date" id="publishedTo" />
+            </div>
+        </div>
+        </div>
+    </section>
+
+    <main>
+        <div id="status" class="status"></div>
+        <div id="count" class="count"></div>
+        <div id="cards" class="cards"></div>
+    </main>
+
+    <div id="overlay" class="overlay" hidden>
+        <div class="overlay-card">
+            <div class="search-icon">
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="#2563eb" stroke-width="2.2">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="M20 20l-3.5-3.5"/>
+                </svg>
+            </div>
+            <div>
+                <div class="overlay-title" id="overlayTitle">Обновление данных</div>
+                <div id="overlayMsg" class="overlay-msg">Собираем материалы…</div>
+            </div>
+            <div class="overlay-bar"><div class="overlay-bar-fill"></div></div>
+        </div>
+    </div>
+
+    <script>
+        const gameName = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.GameName));
+        const apiBase = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Model.ApiBaseUrl));
+        let topics = [];
+        let allItems = [];
+        let showAll = false;
+
+        function initChips() {
+            const box = document.getElementById('sourceChips');
+            for (const [key, s] of Object.entries(Sources)) {
+                const label = document.createElement('label');
+                label.className = 'source-pill';
+                label.style.setProperty('--src', s.color);
+                label.innerHTML = `<input type="checkbox" value="${key}" checked />
+                    <img src="${s.icon}" alt="" />
+                    <span>${s.label}</span>
+                    <span class="chip-count" data-source="${key}">0</span>`;
+                label.querySelector('input').addEventListener('change', render);
+                box.appendChild(label);
+            }
+        }
+
+        function sourceBadge(source) {
+            const s = Sources[source] || { label: source, icon: '', color: '#64748b' };
+            return `<span class="source-pill badge" style="--src:${s.color}"><img src="${s.icon}" alt="" /><span>${s.label}</span></span>`;
+        }
+
+        const overlayMessages = [
+            'Собираем материалы с YouTube…',
+            'Ищем обсуждения на Reddit…',
+            'Проверяем Google News…',
+            'Смотрим X…',
+            'Читаем RSS-блоги…'
+        ];
+        const archiveMessages = [
+            'Открываем архив…',
+            'Переводим описания…',
+            'Сохраняем переводы…'
+        ];
+        let overlayTimer;
+
+        function showOverlay(messages, title) {
+            const el = document.getElementById('overlay');
+            const msg = document.getElementById('overlayMsg');
+            const list = messages || overlayMessages;
+            document.getElementById('overlayTitle').textContent = title || 'Обновление данных';
+            el.hidden = false;
+            let i = 0;
+            msg.textContent = list[0];
+            overlayTimer = setInterval(() => {
+                i = (i + 1) % list.length;
+                msg.textContent = list[i];
+            }, 2500);
+        }
+
+        function hideOverlay() {
+            document.getElementById('overlay').hidden = true;
+            clearInterval(overlayTimer);
+        }
+
+        async function load(force) {
+            const status = document.getElementById('status');
+            const btn = document.getElementById('btnForce');
+            if (force) showOverlay();
+            status.textContent = force ? 'Сбор и выжимка… это может занять несколько минут' : 'Загрузка…';
+            btn.disabled = true;
+            try {
+                const url = `${apiBase}/api/summary/${encodeURIComponent(gameName)}${force ? '?force=true' : ''}`;
+                const res = await fetch(url);
+                if (!res.ok) throw new Error(res.statusText);
+                const data = await res.json();
+                topics = data.summary?.topics ?? [];
+                status.textContent = data.fromCache ? 'Из кэша' : 'Свежие данные';
+                allItems = [];
+                render();
+            } catch (e) {
+                status.textContent = 'Ошибка: ' + e.message;
+            } finally {
+                btn.disabled = false;
+                if (force) hideOverlay();
+            }
+        }
+
+        function render() {
+            const sources = [...document.querySelectorAll('#sourceChips input:checked')].map(i => i.value);
+            const publishedFrom = document.getElementById('publishedFrom').value;
+            const publishedTo = document.getElementById('publishedTo').value;
+            const cards = document.getElementById('cards');
+            cards.innerHTML = '';
+
+            const source = showAll ? allItems : topics;
+            const filtered = source.filter(t => {
+                const src = t.links?.[0]?.source || t.source || '';
+                if (!sources.includes(src) && !t.links?.some(l => sources.includes(l.source)))
+                    return false;
+                const day = (t.publishedAt || '').slice(0, 10);
+                if (publishedFrom && day && day < publishedFrom) return false;
+                if (publishedTo && day && day > publishedTo) return false;
+                return true;
+            });
+
+            if (!filtered.length) {
+                document.getElementById('count').textContent = '0 материалов';
+                cards.innerHTML = '<p class="empty">Нет материалов по выбранным фильтрам</p>';
+                updateChipCounts();
+                return;
+            }
+
+            document.getElementById('count').textContent = `${filtered.length} из ${source.length} материалов`;
+            updateChipCounts();
+
+            for (const t of filtered) {
+                const source = t.links?.[0]?.source || 'Источник';
+                const link = t.links?.[0];
+                const date = t.publishedAt ? new Date(t.publishedAt).toLocaleDateString('ru-RU') : '—';
+                const el = document.createElement('article');
+                el.className = 'card';
+                el.innerHTML = `
+                    ${sourceBadge(source)}
+                    <h2>${escapeHtml(cleanTitle(t.title))}</h2>
+                    <p class="summary">${escapeHtml(t.summary)}</p>
+                    <p class="meta">Опубликовано: ${date}</p>
+                    ${t.commentsSummary ? `<p class="comments">Комментарии: ${escapeHtml(t.commentsSummary)}</p>` : ''}
+                    ${link ? `<a class="btn-link" href="${escapeHtml(link.url)}" target="_blank" rel="noopener">Открыть источник</a>` : ''}
+                `;
+                cards.appendChild(el);
+            }
+        }
+
+        function sourceIcon(source) {
+            const icons = {
+                YouTube: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.5 31.5 0 0 0 0 12a31.5 31.5 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.5 31.5 0 0 0 24 12a31.5 31.5 0 0 0-.5-5.8zM9.8 15.5v-7l6.2 3.5-6.2 3.5z"/></svg>',
+                Reddit: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M14.5 15.4a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm-5 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0zM12 2a1.5 1.5 0 0 0-1.4 1H8.2A2.2 2.2 0 0 0 6 5.2v.3A5 5 0 0 0 2 10.5c0 1.4.6 2.7 1.5 3.6-.1.4-.2.8-.2 1.2 0 2.8 3.4 5 7.7 5s7.7-2.2 7.7-5c0-.4-.1-.8-.2-1.2A5 5 0 0 0 20 10.5a5 5 0 0 0-4-4.9V5.2A2.2 2.2 0 0 0 13.8 3h-2.4A1.5 1.5 0 0 0 12 2zm3.2 6.2a3.3 3.3 0 0 1 2.8 3.3c0 .2 0 .4-.1.6-1.2-.8-2.8-1.3-4.6-1.4l.8-3.7 2.6.6a1.2 1.2 0 1 0 1.2-1.3 1.2 1.2 0 0 0-1.1.7l-3-.6a.4.4 0 0 0-.5.3l-.9 4.1c-1.8.1-3.4.6-4.6 1.4-.1-.2-.1-.4-.1-.6a3.3 3.3 0 0 1 5.6-2.4z"/></svg>',
+                GoogleNews: '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="#fff" d="M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z"/></svg>'
+            };
+            return icons[source] || '';
+        }
+
+        function updateChipCounts() {
+            const list = showAll ? allItems : topics;
+            const counts = {};
+            for (const t of list) {
+                const src = t.links?.[0]?.source;
+                if (src) counts[src] = (counts[src] || 0) + 1;
+            }
+            document.querySelectorAll('.chip-count').forEach(el => {
+                el.textContent = counts[el.dataset.source] || 0;
+            });
+        }
+
+        function cleanTitle(s) {
+            if (!s) return '';
+            let t = s;
+            if (t.includes(' | ')) {
+                const parts = t.split(' | ').map(p => p.trim()).filter(Boolean);
+                t = parts.sort((a, b) => b.length - a.length)[0];
+            }
+            return t
+                .replace(/_/g, ' ')
+                .replace(/\b\d{3,4}x\d{3,4}\b/gi, '')
+                .replace(/\s{2,}/g, ' ')
+                .trim();
+        }
+
+        function escapeHtml(s) {
+            const map = { '&': '&', '<': '<', '>': '>', '"': '"', "'": '&#39;' };
+            return (s || '').replace(/[&<>"']/g, c => map[c]);
+        }
+
+        document.getElementById('btnForce').onclick = () => load(true);
+        document.getElementById('btnAll').onclick = async () => {
+            showAll = !showAll;
+            document.getElementById('btnAll').classList.toggle('active', showAll);
+            if (!showAll) { render(); return; }
+            showOverlay(archiveMessages, 'Открытие архива');
+            try {
+                const res = await fetch(`${apiBase}/api/content/${encodeURIComponent(gameName)}`);
+                const data = await res.json();
+                allItems = (data || []).map(i => ({
+                    title: i.title,
+                    summary: i.translatedSnippet || i.contentSnippet || 'Только заголовок',
+                    publishedAt: i.publishedAt || i.collectedAt,
+                    links: [{ source: i.source, url: i.url, label: i.title }]
+                }));
+                document.getElementById('status').textContent = 'Архив';
+                render();
+            } catch (e) {
+                document.getElementById('status').textContent = 'Ошибка архива: ' + e.message;
+            } finally {
+                hideOverlay();
+            }
+        };
+        document.querySelectorAll('#publishedFrom, #publishedTo').forEach(el =>
+            el.addEventListener('change', render));
+
+        initChips();
+        load(false);
+    </script>
+</body>
+</html>
