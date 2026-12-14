@@ -5,7 +5,7 @@ namespace GameNewsAggregator.Web.Pages;
 public class IndexModel : PageModel
 {
     public string GameName { get; set; } = "Butcher Hero";
-    public string ApiBaseUrl { get; set; } = "https://localhost:57222";
+    public string ApiBaseUrl { get; set; } = "http://localhost:57223";
 
     public IndexModel(IConfiguration config)
     {
